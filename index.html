@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Surprise for you</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #030007;
+    font-family: Georgia, serif;
+}
+#canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+#startScreen {
+    position: fixed;
+    inset: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: opacity 800ms ease;
+}
+#startButton {
+    border: 1px solid #d9b2ff;
+    border-radius: 999px;
+    padding: 18px 42px;
+    background: rgba(37, 12, 58, .72);
+    color: #f4e5ff;
+    font: 24px Georgia, serif;
+    letter-spacing: 2px;
+    cursor: pointer;
+    box-shadow: 0 0 22px #a855f7, inset 0 0 15px rgba(216,180,254,.15);
+    animation: pulse 1.8s ease-in-out infinite alternate;
+}
+@keyframes pulse {
+    from { transform: scale(1); box-shadow: 0 0 18px #9333ea; }
+    to { transform: scale(1.06); box-shadow: 0 0 38px #d8b4fe, 0 0 65px #9333ea; }
+}
+#message {
+    position: fixed;
+    z-index: 3;
+    bottom: 5%;
+    left: 0;
+    width: 100%;
+    padding: 12px;
+    text-align: center;
+    color: #f0d9ff;
+    font-size: clamp(16px, 2.2vw, 22px);
+    letter-spacing: 1.5px;
+    text-shadow: 0 0 14px #c084fc;
+    opacity: 0;
+    transition: opacity 1.8s ease;
+    pointer-events: none;
+}
+#loading {
+    position: fixed;
+    z-index: 6;
+    bottom: 22px;
+    left: 0;
+    width: 100%;
+    text-align: center;
+    color: #dfc2ff;
+    font: 14px Georgia, serif;
+    text-shadow: 0 0 10px #a855f7;
+    pointer-events: none;
+}
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+
+<div id="startScreen">
+    <button id="startButton">Click Me</button>
+</div>
+
+<div id="message">A beautiful lavender bouquet, just for you. </div>
+<div id="loading">Preparing your surprise...</div>
+
+<script>
+"use strict";
+
+const IMAGE_PATH = "./download.jpg";
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const startScreen = document.getElementById("startScreen");
+const startButton = document.getElementById("startButton");
+const loading = document.getElementById("loading");
+const message = document.getElementById("message");
+
+let W = window.innerWidth;
+let H = window.innerHeight;
+let DPR = 1;
+
+let stars = [];
+let sparkles = [];
+let flowerTargets = [];
+let particles = [];
+
+let phase = "waiting"; 
+let phaseStartedAt = 0;
+let flowerReady = false;
+let started = false;
+
+const flowerImage = new Image();
+
+function resizeCanvas() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    createStars();
+
+    if (flowerReady && !started) createFlowerTargets();
+}
+window.addEventListener("resize", resizeCanvas);
+
+function createStars() {
+    stars = [];
+    const count = Math.max(120, Math.floor((W * H) / 6500));
+    for (let i = 0; i < count; i++) {
+        stars.push({
+            x: Math.random() * W,
+            y: Math.random() * H,
+            radius: Math.random() * 1.35 + 0.25,
+            phase: Math.random() * Math.PI * 2,
+            speed: Math.random() * 0.018 + 0.004
+        });
+    }
+}
+resizeCanvas();
+
+function drawBackground() {
+    ctx.fillStyle = "#030007";
+    ctx.fillRect(0, 0, W, H);
+
+    for (const s of stars) {
+        s.phase += s.speed;
+        const alpha = 0.18 + ((Math.sin(s.phase) + 1) / 2) * 0.72;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(207,165,255,${alpha})`;
+        ctx.shadowBlur = 9;
+        ctx.shadowColor = "#b875ff";
+        ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+}
+
+function getCornerBackground(data, width, height) {
+    const points = [
+        [1, 1],
+        [width - 2, 1],
+        [1, height - 2],
+        [width - 2, height - 2]
+    ];
+    const sum = [0, 0, 0];
+
+    for (const [x, y] of points) {
+        const i = (y * width + x) * 4;
+        sum[0] += data[i];
+        sum[1] += data[i + 1];
+        sum[2] += data[i + 2];
+    }
+    return sum.map(v => v / points.length);
+}
+
+function colorDistance(data, index, bg) {
+    const dr = data[index] - bg[0];
+    const dg = data[index + 1] - bg[1];
+    const db = data[index + 2] - bg[2];
+    return Math.sqrt(dr * dr + dg * dg + db * db);
+}
+
+function findEdgeBackground(data, width, height, bg) {
+    const total = width * height;
+    const background = new Uint8Array(total);
+    const queue = new Int32Array(total);
+    let head = 0;
+    let tail = 0;
+    const tolerance = 72;
+
+    function addIfBackground(x, y) {
+        if (x < 0 || y < 0 || x >= width || y >= height) return;
+        const pos = y * width + x;
+        if (background[pos]) return;
+
+        const index = pos * 4;
+        if (data[index + 3] < 25 || colorDistance(data, index, bg) <= tolerance) {
+            background[pos] = 1;
+            queue[tail++] = pos;
+        }
+    }
+
+    for (let x = 0; x < width; x++) {
+        addIfBackground(x, 0);
+        addIfBackground(x, height - 1);
+    }
+    for (let y = 0; y < height; y++) {
+        addIfBackground(0, y);
+        addIfBackground(width - 1, y);
+    }
+
+    while (head < tail) {
+        const pos = queue[head++];
+        const x = pos % width;
+        const y = Math.floor(pos / width);
+        addIfBackground(x - 1, y);
+        addIfBackground(x + 1, y);
+        addIfBackground(x, y - 1);
+        addIfBackground(x, y + 1);
+    }
+
+    return background;
+}
+
+function createFlowerTargets() {
+    flowerTargets = [];
+
+    const maxW = Math.min(W * 0.82, 560);
+    const maxH = H * 0.78;
+    const scale = Math.min(
+        maxW / flowerImage.naturalWidth,
+        maxH / flowerImage.naturalHeight
+    );
+
+    const imageW = Math.max(1, Math.floor(flowerImage.naturalWidth * scale));
+    const imageH = Math.max(1, Math.floor(flowerImage.naturalHeight * scale));
+
+    const offscreen = document.createElement("canvas");
+    offscreen.width = imageW;
+    offscreen.height = imageH;
+
+    const offCtx = offscreen.getContext("2d", { willReadFrequently: true });
+    offCtx.clearRect(0, 0, imageW, imageH);
+    offCtx.drawImage(flowerImage, 0, 0, imageW, imageH);
+
+    let imageData;
+    try {
+        imageData = offCtx.getImageData(0, 0, imageW, imageH);
+    } catch (error) {
+        loading.textContent = "The image cannot be read. Keep download.jpg beside index.html.";
+        console.error("Could not read image pixels:", error);
+        return;
+    }
+
+    const data = imageData.data;
+    const bg = getCornerBackground(data, imageW, imageH);
+    const edgeBackground = findEdgeBackground(data, imageW, imageH, bg);
+
+    const gap = imageW * imageH > 220000 ? 4 : 3;
+    const offsetX = (W - imageW) / 2;
+    const offsetY = (H - imageH) / 2;
+
+    for (let y = 0; y < imageH; y += gap) {
+        for (let x = 0; x < imageW; x += gap) {
+            const pos = y * imageW + x;
+            const index = pos * 4;
+
+            if (data[index + 3] < 35 || edgeBackground[pos]) continue;
+
+            const r = data[index];
+            const g = data[index + 1];
+            const b = data[index + 2];
+
+            flowerTargets.push({
+                x: offsetX + x,
+                y: offsetY + y,
+                color: `rgb(${r},${g},${b})`
+            });
+        }
+    }
+
+    if (flowerTargets.length < 250) {
+        flowerTargets = [];
+        for (let y = 0; y < imageH; y += gap) {
+            for (let x = 0; x < imageW; x += gap) {
+                const index = (y * imageW + x) * 4;
+                if (data[index + 3] < 80) continue;
+
+                const r = data[index];
+                const g = data[index + 1];
+                const b = data[index + 2];
+                flowerTargets.push({
+                    x: offsetX + x,
+                    y: offsetY + y,
+                    color: `rgb(${r},${g},${b})`
+                });
+            }
+        }
+    }
+
+    if (flowerTargets.length > 14000) {
+        const stride = Math.ceil(flowerTargets.length / 14000);
+        flowerTargets = flowerTargets.filter((_, i) => i % stride === 0);
+    }
+
+    console.log("Lavender image targets:", flowerTargets.length);
+}
+
+flowerImage.onload = () => {
+    flowerReady = true;
+    createFlowerTargets();
+    loading.style.display = "none";
+    console.log("Lavender bouquet image loaded.");
+};
+
+flowerImage.onerror = () => {
+    loading.textContent = "Image not found. Check that download.jpg is beside index.html.";
+    console.error("Could not load:", IMAGE_PATH);
+};
+
+flowerImage.src = IMAGE_PATH;
+
+function createTextParticles() {
+    const textCanvas = document.createElement("canvas");
+    textCanvas.width = 500;
+    textCanvas.height = 120;
+
+    const textCtx = textCanvas.getContext("2d", { willReadFrequently: true });
+    textCtx.clearRect(0, 0, 500, 120);
+    textCtx.font = "bold 58px Georgia";
+    textCtx.textAlign = "center";
+    textCtx.textBaseline = "middle";
+    textCtx.fillStyle = "#ffffff";
+    textCtx.fillText("Click Me", 250, 60);
+
+    const pixels = textCtx.getImageData(0, 0, 500, 120).data;
+    const textParticles = [];
+
+    for (let y = 0; y < 120; y += 3) {
+        for (let x = 0; x < 500; x += 3) {
+            const alpha = pixels[(y * 500 + x) * 4 + 3];
+            if (alpha > 100) {
+                textParticles.push({
+                    x: W / 2 + x - 250,
+                    y: H / 2 + y - 60,
+                    vx: 0,
+                    vy: 0,
+                    size: Math.random() * 1.5 + 1,
+                    alpha: 1,
+                    color: "#e7c6ff"
+                });
+            }
+        }
+    }
+    return textParticles;
+}
+
+function beginExplosion() {
+    particles = createTextParticles();
+
+    for (const p of particles) {
+        const angle = Math.random() * Math.PI * 2;
+        const force = Math.random() * 8 + 3;
+        p.vx = Math.cos(angle) * force;
+        p.vy = Math.sin(angle) * force;
+    }
+
+    phase = "explosion";
+    phaseStartedAt = performance.now();
+}
+
+function makeBouquetParticles() {
+    if (!flowerTargets.length || !particles.length) return;
+
+    const textParticles = particles;
+    const nextParticles = [];
+
+    for (let i = 0; i < flowerTargets.length; i++) {
+        const target = flowerTargets[i];
+        const source = textParticles[i % textParticles.length];
+
+        nextParticles.push({
+            x: source.x + (Math.random() - 0.5) * 34,
+            y: source.y + (Math.random() - 0.5) * 34,
+            vx: source.vx * 0.22,
+            vy: source.vy * 0.22,
+            targetX: target.x,
+            targetY: target.y,
+            color: target.color,
+            size: Math.random() * 1.1 + 1,
+            alpha: 0.08
+        });
+    }
+
+    particles = nextParticles;
+    phase = "assembling";
+    phaseStartedAt = performance.now();
+}
+
+function drawParticles(list, glow = true) {
+    ctx.save();
+    if (glow) {
+        ctx.shadowBlur = 5;
+        ctx.shadowColor = "#c084fc";
+    }
+
+    for (const p of list) {
+        ctx.globalAlpha = Math.max(0, Math.min(1, p.alpha));
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    ctx.restore();
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+}
+
+function updateExplosion() {
+    for (const p of particles) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vx *= 0.975;
+        p.vy *= 0.975;
+        p.alpha *= 0.997;
+    }
+    drawParticles(particles);
+}
+
+function updateAssembly() {
+    for (const p of particles) {
+        p.x += (p.targetX - p.x) * 0.055 + p.vx * 0.08;
+        p.y += (p.targetY - p.y) * 0.055 + p.vy * 0.08;
+        p.vx *= 0.82;
+        p.vy *= 0.82;
+        p.alpha += (1 - p.alpha) * 0.045;
+    }
+    drawParticles(particles);
+}
+
+function lockBouquetInPlace() {
+    for (const p of particles) {
+        p.x = p.targetX;
+        p.y = p.targetY;
+        p.vx = 0;
+        p.vy = 0;
+        p.alpha = 1;
+    }
+    phase = "flower";
+    createSparkles();
+    message.style.opacity = "1";
+}
+
+function createSparkles() {
+    sparkles = [];
+    for (let i = 0; i < 42; i++) {
+        sparkles.push({
+            x: Math.random() * W,
+            y: Math.random() * H,
+            size: Math.random() * 1.8 + 0.5,
+            phase: Math.random() * Math.PI * 2,
+            speed: Math.random() * 0.025 + 0.006
+        });
+    }
+}
+
+function drawSparkles() {
+    ctx.save();
+    for (const s of sparkles) {
+        s.phase += s.speed;
+        const alpha = 0.12 + ((Math.sin(s.phase) + 1) / 2) * 0.75;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = "#ead5ff";
+        ctx.shadowBlur = 12;
+        ctx.shadowColor = "#c084fc";
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+}
+
+function animate(now) {
+    requestAnimationFrame(animate);
+    drawBackground();
+
+    if (phase === "explosion") {
+        updateExplosion();
+
+        if (now - phaseStartedAt >= 950) {
+            makeBouquetParticles();
+        }
+    } else if (phase === "assembling") {
+        updateAssembly();
+
+        if (now - phaseStartedAt >= 5200) {
+            lockBouquetInPlace();
+        }
+    } else if (phase === "flower") {
+        drawParticles(particles, false);
+        drawSparkles();
+    }
+}
+requestAnimationFrame(animate);
+
+startButton.addEventListener("click", () => {
+    if (started) return;
+
+    if (!flowerReady || flowerTargets.length === 0) {
+        loading.style.display = "block";
+        loading.textContent = "Please wait for download.jpg to finish loading.";
+        return;
+    }
+
+    started = true;
+    startScreen.style.opacity = "0";
+
+    window.setTimeout(() => {
+        startScreen.style.display = "none";
+        beginExplosion();
+    }, 650);
+});
+</script>
+</body>
+</html>
